@@ -1,0 +1,8 @@
+{
+  "name": "recomp-dietapp",
+  "private": true,
+  "description": "Recomp diary on Netlify: static index.html plus the cloud-sync function",
+  "dependencies": {
+    "@netlify/blobs": "11.1.12"
+  }
+}
