@@ -1133,13 +1133,16 @@ function pruneLogs(){
   Object.keys(DB.logs).forEach(d=>{
     const L=DB.logs[d];
     if(!L)return delete DB.logs[d];
-    const empty = !(L.food||[]).length && !(L.work||[]).length && !L.water && !L.sleep
-      && !L.steps && L.weight==null && L.waist==null && !(L.note||'').trim()
-      && !L.fast && (L.active==null||L.active==='') && !L.nap && !(L.done&&Object.keys(L.done).length) && !(L.td&&Object.keys(L.td).length) && !L.gym && !(L.tape&&Object.keys(L.tape).length);
-    if(empty) delete DB.logs[d];
+    if(emptyLog(L)) delete DB.logs[d];
   });
 }
-function save(){SCH_C={};clearTimeout(saveT);saveT=setTimeout(()=>{pruneLogs();DB.meta.saved=Date.now();Store.set(DB);if(typeof syncSoon==='function')syncSoon();},200);}
+function emptyLog(L){
+  return !(L.food||[]).length && !(L.work||[]).length && !L.water && !L.sleep
+      && !L.steps && L.weight==null && L.waist==null && !(L.note||'').trim()
+      && !L.fast && (L.active==null||L.active==='') && !L.nap && !(L.done&&Object.keys(L.done).length) && !(L.td&&Object.keys(L.td).length) && !L.gym && !(L.tape&&Object.keys(L.tape).length);
+}
+function save(){SCH_C={};clearTimeout(saveT);saveT=setTimeout(saveNow,200);}
+function saveNow(){clearTimeout(saveT);saveT=null;pruneLogs();DB.meta.saved=Date.now();Store.set(DB);if(typeof syncSoon==='function')syncSoon();}
 
 /* ---------- helpers ---------- */
 const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
@@ -7093,9 +7096,15 @@ function measHistCard(){
 const JD_START='2026-11-29';
 function jdFrom(){const r=(DB.settings&&DB.settings.jdRange)||'all';
   if(r==='7')return addDays(today(),-6); if(r==='30')return addDays(today(),-29); return JD_START;}
+function jdTx(v,n){return String(v==null?'':v).replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim().slice(0,n);}
+function jdMeal(e){return jdTx(e.meal,24)||'Snack';}
+function jdAmt(e){const q=Math.round((+e.qty||0)*100)/100;return q>0?q+' '+(jdTx(e.unitLb,20)||(e.mode==='g'?'g':'portion')):'';}
 function jdDay(d){
   const L=DB.logs[d], sc=(DB.scans||[]).filter(s=>s.date===d).sort((a,b)=>(a.time||'').localeCompare(b.time||'')), ls=sc[sc.length-1], o={};
-  if(L&&(L.food||[]).length){const z=dayTotals(d);o.k=Math.round(z.kcal);o.p=r1(z.pro);o.c=r1(z.carb);o.f=r1(z.fat);o.fb=r1(z.fib);o.n=L.food.length;}
+  if(L&&(L.food||[]).length){const z=dayTotals(d);o.k=Math.round(z.kcal);o.p=r1(z.pro);o.c=r1(z.carb);o.f=r1(z.fat);o.fb=r1(z.fib);o.n=L.food.length;
+    const per=Object.create(null);L.food.forEach(e=>{const m=jdMeal(e);per[m]=(per[m]||0)+(+e.kcal||0);});
+    const at=Object.keys(per);o.m=at.map(m=>[m,Math.round(per[m])]);
+    o.i=L.food.slice(0,60).map(e=>[at.indexOf(jdMeal(e)),jdTx(e.name,60)||'Food',Math.round(+e.kcal||0),r1(+e.pro||0),r1(+e.carb||0),r1(+e.fat||0),jdAmt(e)]);}
   else if(L)o.n=0;
   const w=L&&posN(L.weight)?+L.weight:(ls&&posN(ls.weight)?+ls.weight:null); if(w)o.kg=Math.round(w*100)/100;
   const wa=L&&posN(L.waist)?+L.waist:(ls&&posN(ls.waist)?+ls.waist:null); if(wa)o.wst=r1(wa);
@@ -7114,7 +7123,7 @@ function jdPayload(from){
     if(posN(s.bf))m.bf=r1(s.bf); if(posN(s.vf))m.vf=Math.round(s.vf); if(posN(s.musc))m.smp=r1(s.musc);
     if(posN(s.bodyAge))m.ba=Math.round(s.bodyAge); if(posN(s.rmr))m.rmr=Math.round(s.rmr); if(posN(s.bmi))m.bmi=r1(s.bmi); if(posN(s.waist))m.wst=r1(s.waist);
     return m;});
-  return {recompSync:1,app:'Recomp',v:6,at:new Date().toISOString(),from,to,days,meas};
+  return {recompSync:1,app:'Recomp',v:8,at:new Date().toISOString(),from,to,days,meas};
 }
 function jdCopy(){
   const p=jdPayload(jdFrom()), n=Object.keys(p.days).length;
@@ -7126,15 +7135,15 @@ function jdSetRange(r){DB.settings.jdRange=r;save();render();}
 function jdCard(full){
   const r=(DB.settings&&DB.settings.jdRange)||'all', p=jdPayload(jdFrom()), n=Object.keys(p.days).length;
   if(!full)return `<div class="c c-p"><div class="br-h"><span class="ml-i" style="--mc:var(--water);width:36px;height:36px;border-radius:12px">${ic('link',18)}</span>
-      <div style="flex:1;min-width:0"><b>Jadwal Harian Recomp</b><div class="tiny">Log once here, paste into the booklet · last copy ${agoTx(DB.meta.jd)}</div></div></div>
+      <div style="flex:1;min-width:0"><b>Jadwal Harian Recomp</b><div class="tiny">${syOn()?'Follows this diary by itself · copying is only a backup':`Turn on cloud sync and it follows this diary by itself · last copy ${agoTx(DB.meta.jd)}`}</div></div></div>
     <button class="b full" onclick="jdCopy()">${ic('copy',16)} Copy for Jadwal Recomp · ${n} day${n===1?'':'s'}</button></div>`;
   return `<div class="c c-p">
     <div class="br-h"><span class="ml-i" style="--mc:var(--water);width:36px;height:36px;border-radius:12px">${ic('link',18)}</span>
-      <div style="flex:1;min-width:0"><b>Jadwal Harian Recomp</b><div class="tiny">Record here, paste there — nothing typed twice</div></div></div>
-    <div class="note" style="margin-bottom:12px">Copies each day's calories, protein, carbs, fat and fibre, weight, waist, steps, sleep, sessions and every Karada or InBody scan. In the booklet open <b>Kalender menu → Impor dari Diet App</b> and paste. A day imported twice is updated, never doubled.</div>
+      <div style="flex:1;min-width:0"><b>Jadwal Harian Recomp</b><div class="tiny">Reads this diary through Claude — nothing typed twice</div></div></div>
+    <div class="note" style="margin-bottom:12px">While cloud sync is on, the booklet follows this diary by itself: whatever you add, change or <b>delete</b> here changes there too. Copying is only a backup for when that link is down: in the booklet open <b>Semua → Diet App → Cadangan: tempel manual</b> and paste.</div>
     <div class="seg" style="margin-bottom:10px">${[['7','7 days'],['30','30 days'],['all','Since 29 Nov']].map(([k,l])=>`<button class="${r===k?'on':''}" onclick="jdSetRange('${k}')">${l}</button>`).join('')}</div>
     <button class="b pri full" onclick="jdCopy()">${ic('copy',16)} Copy for Jadwal Recomp · ${n} day${n===1?'':'s'}${p.meas.length?' + '+p.meas.length+' scan'+(p.meas.length>1?'s':''):''}</button>
-    <div class="tiny" style="margin-top:8px">Last copied ${agoTx(DB.meta.jd)}. The booklet runs inside Claude, which blocks pages from fetching other sites — so the hand-over is one copy and one paste, done in seconds.</div>
+    <div class="tiny" style="margin-top:8px">Last copied ${agoTx(DB.meta.jd)}. A day pasted twice is updated, never doubled.</div>
   </div>`;
 }
 
@@ -7199,8 +7208,9 @@ function syMergeObj(k,l,r){
 function syDayMerge(l,r,eb){
   eb=eb||{f:{},w:{},s:{}};const o={};
   new Set([...Object.keys(l),...Object.keys(r)]).forEach(k=>{if(k==='food'||k==='work')return;
-    const lv=l[k],rv=r[k],bv=eb.s?eb.s[k]:undefined;let v=pick3(lv,rv,hsh(bv));
-    if(v===undefined)v=(lv&&rv&&typeof lv==='object'&&typeof rv==='object'&&!Array.isArray(lv)&&!Array.isArray(rv))?Object.assign({},rv,lv)
+    const lv=l[k],rv=r[k],hl=hsh(lv),hr=hsh(rv),hb=hsh(eb.s?eb.s[k]:undefined);let v;
+    if(hl===hr||hb===hr)v=lv===undefined&&(rv==null||rv===''||rv===0)?rv:lv; else if(hb===hl)v=rv===undefined&&(lv==null||lv===''||lv===0)?lv:rv; /* undefined: taken away on the other device */
+    else v=(lv&&rv&&typeof lv==='object'&&typeof rv==='object'&&!Array.isArray(lv)&&!Array.isArray(rv))?Object.assign({},rv,lv)
       :(lv===undefined||lv===null||lv==='')?rv:lv;
     if(v!==undefined)o[k]=v;});
   ['food','work'].forEach(k=>{const bm=(k==='food'?eb.f:eb.w)||{},la=l[k]||[],ra=r[k]||[],rm=new Map(ra.map(x=>[x.id,x])),seen=new Set(),out=[];
@@ -7250,9 +7260,10 @@ function syMerge(Lc,Rc,B){
   new Set([...Object.keys(LL),...Object.keys(RL)]).forEach(d=>{
     const l=LL[d],r=RL[d],hb=H['d:'+d];let v;
     if(l&&r){v=pick3(l,r,hb);if(v===undefined)v=syDayMerge(l,r,E[d]);}
-    else if(l)v=(hb!==undefined&&hb===hsh(l))?null:l;
-    else v=(hb!==undefined&&hb===hsh(r))?null:r;
-    if(v)M.logs[d]=v;});
+    /* one side no longer has this day: compare entry by entry with an empty day, so what was deleted there stays deleted */
+    else if(l)v=hb===undefined?l:hb===hsh(l)?null:syDayMerge(l,{},E[d]);
+    else v=hb===undefined?r:hb===hsh(r)?null:syDayMerge({},r,E[d]);
+    if(v&&!emptyLog(v))M.logs[d]=v;});
   if(Object.keys(remap).length){syRemap(M.logs,remap);syRemap(M.recents,remap);syRemap(M.draft,remap);syRemap(M.plans,remap);syRemap(M.week,remap);}
   return {doc:M,remap};
 }
@@ -7274,15 +7285,15 @@ function syApply(M){
   syncThemeColor();
   if($('#sheet').classList.contains('on'))SY.redraw=true; else render();
 }
-async function syFetch(method,qs,body){
-  const c=syCfg(), r=await fetch(syUrl()+(qs||''),{method,cache:'no-store',
-    headers:Object.assign({'x-sync-key':String(c.key||'')},body?{'content-type':'application/json'}:{}),body:body?JSON.stringify(body):undefined});
+async function syFetch(method,qs,body,keep){
+  const c=syCfg(), tx=body?JSON.stringify(body):undefined, r=await fetch(syUrl()+(qs||''),{method,cache:'no-store',keepalive:!!(keep&&tx&&new Blob([tx]).size<60000),
+    headers:Object.assign({'x-sync-key':String(c.key||'')},body?{'content-type':'application/json'}:{}),body:tx});
   let j=null;try{j=await r.json();}catch(e){}
   if(r.status===409)return {conflict:true,rev:j&&j.rev};
   if(!r.ok){const er=new Error((j&&j.error)||('HTTP '+r.status));er.status=r.status;throw er;}
   return j||{};
 }
-function syPush(baseRev,doc,snap){return syFetch('PUT','',{baseRev,doc,dev:syDev(),snap:!!snap});}
+function syPush(baseRev,doc,snap,keep){return syFetch('PUT','',{baseRev,doc,dev:syDev(),snap:!!snap},keep);}
 function syDone(rev,doc){syBaseSet(syBase0(doc,rev));const c=syCfg();c.at=Date.now();c.rev=rev;syPut(c);SY.errN=0;syState('ok');}
 function syBase0(doc,rev){return syBaseOf(doc,rev);}
 function syErrTx(e){const s=e&&e.status;
@@ -7298,7 +7309,19 @@ function syLine(){const c=syCfg();
   const tx=SY.st==='sync'?'Syncing…':SY.st==='err'?esc(SY.msg):SY.st==='wait'?esc(SY.msg||'Waiting'):`Synced ${agoTx(c.at)}${c.rev?' · version '+c.rev:''}`;
   return `<span class="syl"><span class="syd ${SY.st==='sync'?'sync':SY.st==='err'?'err':SY.st==='wait'?'wait':'ok'}"></span>${tx}</span>`;}
 function syState(st,msg){SY.st=st;SY.msg=msg||'';$$('[data-sy]').forEach(el=>{el.innerHTML=syLine();});}
-function syncSoon(ms){if(!syOn())return;clearTimeout(SY.t);SY.t=setTimeout(()=>syncNow(false),ms==null?2500:ms);}
+function syncSoon(ms){if(!syOn())return;clearTimeout(SY.t);SY.t=setTimeout(()=>syncNow(false),ms==null?900:ms);}
+/* leaving the page: keep the last change and send it in one request, without asking the cloud first.
+   If another device was faster the cloud answers 409, and the next sync merges as usual. */
+function syFlush(){
+  if(saveT)saveNow();
+  if(!syOn()||SY.pend||navigator.onLine===false)return;
+  if(SY.busy){SY.again=true;return;}
+  const base=syBase(); if(!base)return;
+  const loc=syDoc(); if(syH(loc)===base.h)return;
+  clearTimeout(SY.t);SY.busy=true;
+  syPush(base.rev,loc,false,true).then(res=>{if(res.conflict)SY.again=true;else syDone(res.rev,loc);},()=>{SY.again=true;})
+    .then(()=>{SY.busy=false;if(SY.again){SY.again=false;syncSoon(400);}});
+}
 async function syncNow(manual){
   if(!syOn()){if(manual)toast('Cloud sync is off');return;}
   if(SY.busy){SY.again=true;return;}
@@ -7397,7 +7420,8 @@ async function syRestore(key){
 function syBoot(){
   if(SY.iv)return;
   window.addEventListener('online',()=>syncSoon(600));
-  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')syncSoon(400);});
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')syncSoon(400);else syFlush();});
+  window.addEventListener('pagehide',syFlush);
   SY.iv=setInterval(()=>{if(document.visibilityState==='visible'&&syOn()&&!SY.busy)syncNow(false);},60000);
   if(syOn())syncNow(false);
 }

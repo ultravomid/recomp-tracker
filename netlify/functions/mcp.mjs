@@ -20,15 +20,16 @@ const CALLBACKS = ["https://claude.ai/api/mcp/auth_callback", "https://claude.co
 const CODE_TTL = 3 * 60;               // seconds
 const ACCESS_TTL = 12 * 3600;
 const REFRESH_TTL = 180 * 86400;
+const MAX_FOODS = 1500;                // food entries listed per answer, newest days first
 
 const TOOL = {
   name: "get_diet_log",
   title: "Catatan Diet App",
   description:
-    "Read-only. Daily totals the owner recorded in the Diet App: calories, protein, carbs, fat, fibre, calories per meal, " +
+    "Read-only. What the owner recorded in the Diet App, per day: every food entry with its amount and nutrition, the day's calories, protein, carbs, fat and fibre, calories per meal, " +
     "morning weight, waist, steps, sleep, workouts, and every Karada or InBody scan. " +
-    "A day without food is a day not logged, not a fast; low totals are often incomplete logs. " +
-    "Keys: k kcal, p/c/f/fb grams of protein/carbs/fat/fibre, n food items, m [meal, kcal], kg weight, wt time weighed, " +
+    "A day without food is a day not logged, not a fast; low totals are often incomplete logs. The answer is always the diary as it is now: what is missing was deleted or never logged. Ask for a short range when you only need recent days. " +
+    "Keys: k kcal, p/c/f/fb grams of protein/carbs/fat/fibre, n food items, m [meal, kcal], i [position in m, food, kcal, protein, carbs, fat, amount], kg weight, wt time weighed, " +
     "wst waist cm, st steps, sl hours of sleep, act active kcal from a watch, fast/busy day flags, w [workout, minutes, kcal, type].",
   inputSchema: {
     type: "object",
@@ -174,7 +175,7 @@ function askPage(q, bad) {
     bad ? 401 : 200,
     `<h1>Izinkan Claude membaca Diet App?</h1>
 <p>Claude (claude.ai) dan halaman Jadwal Harian Recomp akan bisa <b>membaca</b>:</p>
-<ul><li>total kalori dan gizi per hari dan per waktu makan</li><li>berat, pinggang, langkah, tidur, latihan</li><li>hasil ukur Karada atau InBody</li></ul>
+<ul><li>makanan yang kamu catat: nama, jumlah, kalori, dan gizinya</li><li>berat, pinggang, langkah, tidur, latihan</li><li>hasil ukur Karada atau InBody</li></ul>
 <p>Tidak ada yang bisa diubah atau dihapus dari sana.</p>
 <form method="post" action="${MCP}/authorize">
 ${ASK.map((k) => `<input type="hidden" name="${k}" value="${esc(q[k])}">`).join("")}
@@ -249,21 +250,30 @@ async function register(req) {
 /* ---------- the diary, summed per day ---------- */
 const pos = (v) => v != null && v !== "" && Number.isFinite(+v) && +v > 0;
 const r1 = (v) => Math.round((+v || 0) * 10) / 10;
+const txt = (v, n) => String(v ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, n);
 const isDay = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d);
 const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
 const minutes = (w) => (+w.min || 0) + (Array.isArray(w.ex) ? w.ex : []).filter((e) => e && e.kind === "cardio").reduce((a, e) => a + (+e.min || 0), 0);
 
+const mealOf = (e) => txt(e.meal, 24) || "Snack";
+/* "150 g", "2 egg", "1 portion" */
+function amount(e) {
+  const q = Math.round((+e.qty || 0) * 100) / 100;
+  return q > 0 ? q + " " + (txt(e.unitLb, 20) || (e.mode === "g" ? "g" : "portion")) : "";
+}
 function dayOut(L, scans) {
   const o = {}, food = Array.isArray(L?.food) ? L.food.filter(Boolean) : [];
   if (food.length) {
-    const z = { k: 0, p: 0, c: 0, f: 0, fb: 0 }, per = {};
+    const z = { k: 0, p: 0, c: 0, f: 0, fb: 0 }, per = Object.create(null);
     for (const e of food) {
       z.k += +e.kcal || 0; z.p += +e.pro || 0; z.c += +e.carb || 0; z.f += +e.fat || 0; z.fb += +e.fib || 0;
-      const m = String(e.meal || "Snack").slice(0, 24);
+      const m = mealOf(e);
       per[m] = (per[m] || 0) + (+e.kcal || 0);
     }
     o.k = Math.round(z.k); o.p = r1(z.p); o.c = r1(z.c); o.f = r1(z.f); o.fb = r1(z.fb); o.n = food.length;
     o.m = Object.entries(per).map(([m, k]) => [m, Math.round(k)]);
+    const at = Object.keys(per);
+    o.i = food.slice(0, 60).map((e) => [at.indexOf(mealOf(e)), txt(e.name, 60) || "Food", Math.round(+e.kcal || 0), r1(e.pro), r1(e.carb), r1(e.fat), amount(e)]);
   } else if (L) o.n = 0;
   const s = scans[scans.length - 1];
   if (pos(L?.weight)) { o.kg = Math.round(L.weight * 100) / 100; if (L.wt) o.wt = String(L.wt).slice(0, 5); }
@@ -291,6 +301,12 @@ async function diary(from, to) {
     const o = dayOut(logs[d], scans.filter((s) => s.date === d));
     if (o) days[d] = o;
   }
+  let room = MAX_FOODS;
+  for (const d of Object.keys(days).sort().reverse()) {
+    if (!days[d].i) continue;
+    room -= days[d].i.length;
+    if (room < 0) delete days[d].i; // the day keeps its totals
+  }
   const meas = scans.map((s) => {
     const m = { d: s.date, src: String(s.src || "Scan").slice(0, 30), kg: Math.round(s.weight * 100) / 100 };
     if (s.time) m.tm = String(s.time).slice(0, 5);
@@ -303,7 +319,7 @@ async function diary(from, to) {
     if (pos(s.waist)) m.wst = r1(s.waist);
     return m;
   });
-  return { recompSync: 1, app: "Recomp", v: 7, at: new Date().toISOString(), rev: Number(r?.metadata?.rev) || 0, saved: r?.metadata?.at ?? null, from, to, days, meas };
+  return { recompSync: 1, app: "Recomp", v: 8, at: new Date().toISOString(), rev: Number(r?.metadata?.rev) || 0, saved: r?.metadata?.at ?? null, from, to, days, meas };
 }
 
 /* ---------- MCP over plain JSON (no session, nothing kept between calls) ---------- */
@@ -316,7 +332,7 @@ async function rpc(m) {
     return ok({
       protocolVersion: VERSIONS.includes(v) ? v : VERSIONS[0],
       capabilities: { tools: {} },
-      serverInfo: { name: "diet-app", title: "Diet App", version: "1.0.0" },
+      serverInfo: { name: "diet-app", title: "Diet App", version: "1.1.0" },
       instructions: "Read-only diary of the owner's own food, weight and training. Many days are logged only partly: weigh the scale trend above logged calories.",
     });
   }
