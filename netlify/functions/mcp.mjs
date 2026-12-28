@@ -29,7 +29,7 @@ const TOOL = {
     "Read-only. What the owner recorded in the Diet App, per day: every food entry with its amount and nutrition, the day's calories, protein, carbs, fat and fibre, calories per meal, " +
     "morning weight, waist, steps, sleep, workouts, and every Karada or InBody scan. " +
     "A day without food is a day not logged, not a fast; low totals are often incomplete logs. The answer is always the diary as it is now: what is missing was deleted or never logged. Ask for a short range when you only need recent days. " +
-    "Keys: k kcal, p/c/f/fb grams of protein/carbs/fat/fibre, n food items, m [meal, kcal], i [position in m, food, kcal, protein, carbs, fat, amount], kg weight, wt time weighed, " +
+    "Keys: k kcal, p/c/f/fb grams of protein/carbs/fat/fibre, n food items, m [meal, kcal], i [position in m, food, kcal, protein, carbs, fat, amount, fibre g, sodium mg, sugar g, and for a merged menu what it holds as [food, amount, kcal, protein, carbs, fat]], kg weight, wt time weighed, " +
     "wst waist cm, st steps, sl hours of sleep, act active kcal from a watch, fast/busy day flags, w [workout, minutes, kcal, type].",
   inputSchema: {
     type: "object",
@@ -261,7 +261,22 @@ function amount(e) {
   const q = Math.round((+e.qty || 0) * 100) / 100;
   return q > 0 ? q + " " + (txt(e.unitLb, 20) || (e.mode === "g" ? "g" : "portion")) : "";
 }
-function dayOut(L, scans) {
+/* what a merged menu holds, scaled to the amount eaten: [[food, amount, kcal, protein, carbs, fat]] */
+function partsOf(e, foods) {
+  const own = Array.isArray(e.parts) && e.parts.length ? e.parts : foods.get(e.foodId);
+  const list = (Array.isArray(own) ? own : []).filter((p) => p && typeof p === "object").slice(0, 20);
+  if (!list.length) return null;
+  const sum = list.reduce((a, p) => a + (+p.k || 0), 0);
+  const k = e.mode === "unit" && +e.qty > 0 ? +e.qty : sum > 0 && +e.kcal > 0 ? +e.kcal / sum : 1;
+  return list.map((p) => [txt(p.n, 60) || "Food", pos(p.g) ? Math.round(p.g * k) + " g" : (k === 1 ? txt(p.q, 24) : ""), Math.round((+p.k || 0) * k), r1((+p.p || 0) * k), r1((+p.c || 0) * k), r1((+p.f || 0) * k)]);
+}
+function foodOut(e, m, foods) {
+  const o = [m, txt(e.name, 60) || "Food", Math.round(+e.kcal || 0), r1(e.pro), r1(e.carb), r1(e.fat), amount(e), r1(e.fib), Math.round(+e.sod || 0), r1(e.sug)];
+  const parts = partsOf(e, foods);
+  if (parts) o.push(parts);
+  return o;
+}
+function dayOut(L, scans, foods) {
   const o = {}, food = Array.isArray(L?.food) ? L.food.filter(Boolean) : [];
   if (food.length) {
     const z = { k: 0, p: 0, c: 0, f: 0, fb: 0 }, per = Object.create(null);
@@ -273,7 +288,7 @@ function dayOut(L, scans) {
     o.k = Math.round(z.k); o.p = r1(z.p); o.c = r1(z.c); o.f = r1(z.f); o.fb = r1(z.fb); o.n = food.length;
     o.m = Object.entries(per).map(([m, k]) => [m, Math.round(k)]);
     const at = Object.keys(per);
-    o.i = food.slice(0, 60).map((e) => [at.indexOf(mealOf(e)), txt(e.name, 60) || "Food", Math.round(+e.kcal || 0), r1(e.pro), r1(e.carb), r1(e.fat), amount(e)]);
+    o.i = food.slice(0, 60).map((e) => foodOut(e, at.indexOf(mealOf(e)), foods));
   } else if (L) o.n = 0;
   const s = scans[scans.length - 1];
   if (pos(L?.weight)) { o.kg = Math.round(L.weight * 100) / 100; if (L.wt) o.wt = String(L.wt).slice(0, 5); }
@@ -296,9 +311,10 @@ async function diary(from, to) {
   const scans = (Array.isArray(doc.scans) ? doc.scans : [])
     .filter((s) => s && isDay(s.date) && s.date >= from && s.date <= to && pos(s.weight))
     .sort((a, b) => (a.date + (a.time || "")).localeCompare(b.date + (b.time || "")));
+  const foods = new Map((Array.isArray(doc.foods) ? doc.foods : []).filter((f) => f && f.id && Array.isArray(f.parts) && f.parts.length).map((f) => [f.id, f.parts]));
   const days = {};
   for (const d of [...new Set([...Object.keys(logs), ...scans.map((s) => s.date)])].filter((d) => isDay(d) && d >= from && d <= to).sort()) {
-    const o = dayOut(logs[d], scans.filter((s) => s.date === d));
+    const o = dayOut(logs[d], scans.filter((s) => s.date === d), foods);
     if (o) days[d] = o;
   }
   let room = MAX_FOODS;
@@ -319,7 +335,7 @@ async function diary(from, to) {
     if (pos(s.waist)) m.wst = r1(s.waist);
     return m;
   });
-  return { recompSync: 1, app: "Recomp", v: 8, at: new Date().toISOString(), rev: Number(r?.metadata?.rev) || 0, saved: r?.metadata?.at ?? null, from, to, days, meas };
+  return { recompSync: 1, app: "Recomp", v: 9, at: new Date().toISOString(), rev: Number(r?.metadata?.rev) || 0, saved: r?.metadata?.at ?? null, from, to, days, meas };
 }
 
 /* ---------- MCP over plain JSON (no session, nothing kept between calls) ---------- */
@@ -332,7 +348,7 @@ async function rpc(m) {
     return ok({
       protocolVersion: VERSIONS.includes(v) ? v : VERSIONS[0],
       capabilities: { tools: {} },
-      serverInfo: { name: "diet-app", title: "Diet App", version: "1.1.0" },
+      serverInfo: { name: "diet-app", title: "Diet App", version: "1.2.0" },
       instructions: "Read-only diary of the owner's own food, weight and training. Many days are logged only partly: weigh the scale trend above logged calories.",
     });
   }
